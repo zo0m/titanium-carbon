@@ -16,6 +16,7 @@
 #import <TitaniumKit/TiSceneProxy.h>
 #import <TitaniumKit/TiSceneRegistry.h>
 #import <TitaniumKit/TiUtils.h>
+#import <TitaniumKit/TiViewProxy.h>
 #import <TitaniumKit/TiWindow.h>
 #import <TitaniumKit/TiWindowProxy.h>
 #import <XCTest/XCTest.h>
@@ -740,6 +741,32 @@ static NSUInteger liveFiles;
   }
   [self collectGarbageInContext:context];
   XCTAssertLessThan(liveFiles, 200);
+}
+
+- (void)testConvertedPointsCanBeCollected {
+  JSContext *context = [self contextForScene:self.first];
+  KrollBridge *bridge = self.first.krollBridge;
+  UIWindow *window = [[[UIWindow alloc]
+      initWithFrame:CGRectMake(0, 0, 100, 100)] autorelease];
+  for (NSString *name in @[ @"source", @"target" ]) {
+    TiViewProxy *proxy =
+        [[[TiViewProxy alloc] _initWithPageContext:bridge] autorelease];
+    [window addSubview:[proxy view]];
+    [proxy windowWillOpen];
+    context[name] =
+        [JSValue valueWithJSValueRef:[KrollObject toValue:bridge.krollContext
+                                                    value:proxy]
+                           inContext:context];
+  }
+  @autoreleasepool {
+    JSValue *converted = [context
+        evaluateScript:@"let points = 0; for (let i = 0; i < 50; i++) {"
+                       @"  points += source.convertPointToView("
+                       @"    { x: 1, y: 2 }, target).x; } points"];
+    XCTAssertNil(context.exception);
+    XCTAssertEqual([converted toInt32], 50);
+  }
+  [self collectGarbageInContext:context];
 }
 
 - (void)testSceneListenersSurviveGarbageCollection {
