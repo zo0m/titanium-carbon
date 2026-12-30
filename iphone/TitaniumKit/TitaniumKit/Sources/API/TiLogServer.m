@@ -188,6 +188,7 @@ __unused static int counter = 0;
     for (TiLogServerConnection *conn in connections) {
       [conn send:&buffer];
     }
+    dispatch_release(buffer);
   } else {
     if (logQueue == nil) {
       logQueue = [[NSMutableArray alloc] init];
@@ -290,6 +291,7 @@ __unused static int counter = 0;
         logDispatchQueue,
         DISPATCH_DATA_DESTRUCTOR_DEFAULT);
     [conn send:&buffer];
+    dispatch_release(buffer);
 
     // if log queue exists, flush the whole thing and nuke it
     if (logQueue != nil) {
@@ -300,6 +302,7 @@ __unused static int counter = 0;
             logDispatchQueue,
             DISPATCH_DATA_DESTRUCTOR_DEFAULT);
         [conn send:&buffer];
+        dispatch_release(buffer);
       }
       RELEASE_TO_NIL(logQueue);
     }

@@ -391,7 +391,11 @@
 
 - (void)setDataItem:(NSDictionary *)dataItem
 {
-  _dataItem = [dataItem retain];
+  if (_dataItem != dataItem) {
+    // Measuring cells get new data without prepareForReuse.
+    [_dataItem release];
+    _dataItem = [dataItem retain];
+  }
   [_resetKeys addObjectsFromArray:[_currentValues allKeys]];
   id propertiesValue = [dataItem objectForKey:@"properties"];
   NSDictionary *properties = ([propertiesValue isKindOfClass:[NSDictionary class]]) ? propertiesValue : nil;

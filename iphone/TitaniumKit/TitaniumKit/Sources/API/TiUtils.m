@@ -2273,11 +2273,16 @@ If the new path starts with / and the base URL is app://..., we have to massage 
 
 + (id)stripInvalidJSONPayload:(id)jsonPayload
 {
-  NSDateFormatter *dateFormatter = [[NSDateFormatter alloc] init];
-  dateFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-  dateFormatter.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
-  // ISO08601 formatting, same as Javascript stringified new Date()
-  dateFormatter.dateFormat = @"yyyy-MM-dd'T'HH:mm:ss.SSS'Z'";
+  // This method is recursive and formatters are expensive, so share a single one.
+  static NSDateFormatter *dateFormatter = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    dateFormatter = [[NSDateFormatter alloc] init];
+    dateFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    dateFormatter.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    // ISO08601 formatting, same as Javascript stringified new Date()
+    dateFormatter.dateFormat = @"yyyy-MM-dd'T'HH:mm:ss.SSS'Z'";
+  });
 
   if ([jsonPayload isKindOfClass:[NSDictionary class]]) {
     NSMutableDictionary *result = [NSMutableDictionary new];
