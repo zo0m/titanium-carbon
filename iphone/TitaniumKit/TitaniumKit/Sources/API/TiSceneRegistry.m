@@ -212,6 +212,7 @@ NSString *const kTiSceneRequestActivityType = @"org.titanium.scene-request";
     return;
   }
   @synchronized(_sceneProxyMap) {
+    [_sceneProxyMap[sceneUUID] forgetSelf];
     [_sceneProxyMap removeObjectForKey:sceneUUID];
   }
 }

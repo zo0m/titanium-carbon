@@ -11,6 +11,7 @@
 #import <TitaniumKit/KrollPromise.h>
 #import <TitaniumKit/TiApp.h>
 #import <TitaniumKit/TiBase.h>
+#import <TitaniumKit/TiFilesystemFileProxy.h>
 #import <TitaniumKit/TiModule.h>
 #import <TitaniumKit/TiSceneProxy.h>
 #import <TitaniumKit/TiSceneRegistry.h>
@@ -18,6 +19,45 @@
 #import <TitaniumKit/TiWindow.h>
 #import <TitaniumKit/TiWindowProxy.h>
 #import <XCTest/XCTest.h>
+#import <objc/runtime.h>
+
+// Exported by JavaScriptCore for tests, but not declared in its headers.
+extern void JSSynchronousGarbageCollectForDebugging(JSContextRef context);
+
+static NSUInteger liveFiles;
+
+@interface CountedFile : TiFilesystemFileProxy
+@end
+@implementation CountedFile
+- (id)initWithFile:(NSString *)path {
+  liveFiles++;
+  return [super initWithFile:path];
+}
+- (void)dealloc {
+  liveFiles--;
+  [super dealloc];
+}
+@end
+
+@interface ReleaseObserver : NSObject
+- (instancetype)initWithBlock:(void (^)(void))block;
+@end
+@implementation ReleaseObserver {
+  void (^_block)(void);
+}
+- (instancetype)initWithBlock:(void (^)(void))block {
+  self = [super init];
+  if (self) {
+    _block = [block copy];
+  }
+  return self;
+}
+- (void)dealloc {
+  _block();
+  [_block release];
+  [super dealloc];
+}
+@end
 
 @interface TiApp (SceneTests)
 - (void)initController;
@@ -620,6 +660,143 @@
   XCTAssertEqualObjects(
       [[second evaluateScript:@"ios.currentScene.sceneId"] toString],
       @"scene-b");
+}
+
+- (TiAppiOSProxy *)exposeApplicationInContext:(JSContext *)context
+                                     toScene:(TestScene *)scene {
+  TiAppiOSProxy *proxy = [[[TiAppiOSProxy alloc]
+      _initWithPageContext:scene.krollBridge] autorelease];
+  context[@"ios"] = [JSValue
+      valueWithJSValueRef:[KrollObject toValue:scene.krollBridge.krollContext
+                                         value:proxy]
+                inContext:context];
+  return proxy;
+}
+
+// The collector scans the stack, so clear leftovers of earlier calls first.
+- (void)collectGarbageInContext:(JSContext *)context {
+  [context evaluateScript:@"(function fill(n) { return n ? fill(n - 1) + 1 : 0;"
+                          @" })(500)"];
+  @autoreleasepool {
+    volatile char stack[64 * 1024];
+    memset((void *)stack, 0, sizeof(stack));
+    JSSynchronousGarbageCollectForDebugging(context.JSGlobalContextRef);
+  }
+}
+
+- (void)testProxiesReturnedToJavaScriptAreCollected {
+  JSContext *context = [self contextForScene:self.first];
+  liveFiles = 0;
+  context[@"getFile"] = ^JSValue * {
+    CountedFile *file =
+        [[[CountedFile alloc] initWithFile:@"/tmp/file"] autorelease];
+    return
+        [JSValue valueWithJSValueRef:
+                     [KrollObject toValue:self.first.krollBridge.krollContext
+                                    value:file]
+                           inContext:JSContext.currentContext];
+  };
+  context[@"getFiles"] = ^JSValue * {
+    NSMutableArray *files = [NSMutableArray array];
+    for (int i = 0; i < 50; i++) {
+      [files addObject:[[[CountedFile alloc] initWithFile:@"/tmp/file"]
+                           autorelease]];
+    }
+    JSContext *current = JSContext.currentContext;
+    JSValueRef value =
+        [KrollObject toValue:self.first.krollBridge.krollContext
+                       value:@{@"files" : files}];
+    return [JSValue valueWithJSValueRef:value inContext:current];
+  };
+  @autoreleasepool {
+    [context evaluateScript:
+                 @"var kept = getFile(); kept.tag = 'kept';"
+                 @"for (let i = 0; i < 500; i++) { getFile().nativePath; }"];
+  }
+  [self collectGarbageInContext:context];
+  XCTAssertNil(context.exception);
+  XCTAssertLessThan(liveFiles, 50);
+  XCTAssertEqualObjects([[context evaluateScript:@"kept.tag"] toString],
+                        @"kept");
+
+  // Collect while files are being created and handed over.
+  context[@"collect"] = ^{
+    JSSynchronousGarbageCollectForDebugging(
+        JSContext.currentContext.JSGlobalContextRef);
+  };
+  @autoreleasepool {
+    JSValue *intact = [context
+        evaluateScript:
+            @"var intact = 0;"
+            @"for (let i = 0; i < 100; i++) {"
+            @"  const list = getFiles().files; const single = getFile();"
+            @"  if (i % 5 === 0) { collect(); }"
+            @"  list.push(single);"
+            @"  intact += list.filter(f => f.nativePath ==="
+            @"    'file:///tmp/file').length;"
+            @"} intact"];
+    XCTAssertNil(context.exception);
+    XCTAssertEqual([intact toInt32], 5100);
+  }
+  [self collectGarbageInContext:context];
+  XCTAssertLessThan(liveFiles, 200);
+}
+
+- (void)testSceneListenersSurviveGarbageCollection {
+  JSContext *context = [self contextForScene:self.first];
+  TiSceneRegistry *registry = [TiSceneRegistry sharedRegistry];
+  context[@"getScene"] = ^JSValue *(NSString *identifier) {
+    TiSceneProxy *proxy = [registry ensureSceneProxyForUUID:identifier
+                                                      tiApp:self.first];
+    return
+        [JSValue valueWithJSValueRef:
+                     [KrollObject toValue:self.first.krollBridge.krollContext
+                                    value:proxy]
+                           inContext:JSContext.currentContext];
+  };
+  @autoreleasepool {
+    [context evaluateScript:@"var focused = 0;"
+                            @"for (let i = 0; i < 20; i++) {"
+                            @"  getScene('gc-' + i).addEventListener('focus',"
+                            @"    () => focused++); }"];
+  }
+  XCTAssertNil(context.exception);
+  [self collectGarbageInContext:context];
+  for (int i = 0; i < 20; i++) {
+    NSString *identifier = [NSString stringWithFormat:@"gc-%d", i];
+    [registry setSceneActive:YES forUUID:identifier];
+    [registry unregisterTiAppForSceneUUID:identifier];
+  }
+  XCTAssertEqual([context[@"focused"] toInt32], 20);
+}
+
+- (void)testCurrentUserActivitySurvivesGarbageCollection {
+  JSContext *context = [self contextForScene:self.first];
+  [self exposeApplicationInContext:context toScene:self.first];
+  __block NSUInteger released = 0;
+  context[@"observe"] = ^(JSValue *value) {
+    TiProxy *proxy = [KrollObject toID:self.first.krollBridge.krollContext
+                                 value:value.JSValueRef];
+    objc_setAssociatedObject(
+        proxy, _cmd, [[[ReleaseObserver alloc] initWithBlock:^{
+          released++;
+        }] autorelease],
+        OBJC_ASSOCIATION_RETAIN);
+  };
+  @autoreleasepool {
+    [context
+        evaluateScript:
+            @"(() => { for (let i = 0; i < 20; i++) {"
+            @"  const activity = ios.createUserActivity({"
+            @"    activityType: 'org.titanium.tests.activity', title: 'x' });"
+            @"  observe(activity); activity.becomeCurrent();"
+            @"  if (i % 2) { activity.invalidate(); }"
+            @"} })();"];
+  }
+  XCTAssertNil(context.exception);
+  [self collectGarbageInContext:context];
+  XCTAssertGreaterThan(released, 5);
+  XCTAssertLessThanOrEqual(released, 10);
 }
 
 - (void)testRequestSceneRejectsWhenMultipleScenesAreUnavailable {

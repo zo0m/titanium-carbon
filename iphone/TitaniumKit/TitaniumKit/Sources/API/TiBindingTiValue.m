@@ -215,8 +215,9 @@ JSValueRef TiBindingTiValueFromProxy(JSContextRef jsContext, TiProxy *obj)
         DebugLog(@"[WARN] Creating %@ in a different context than the calling function.", obj);
         ourBridge = [KrollBridge krollBridgeForThreadName:[[NSThread currentThread] name]];
       }
-      return [[ourBridge registerProxy:obj] jsobject];
+      [ourBridge registerProxy:obj];
     }
+    // The returned reference is on the stack, so the safeguard is no longer needed.
     KrollObject *objKrollObject = [ourBridge krollObjectForProxy:obj];
     JSValueRef valueRef = [objKrollObject jsobject];
     [objKrollObject removeGarbageCollectionSafeguard];
