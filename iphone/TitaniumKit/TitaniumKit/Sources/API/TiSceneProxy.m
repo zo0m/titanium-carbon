@@ -6,6 +6,7 @@
  */
 
 #import "TiSceneProxy.h"
+#import "KrollObject.h"
 #import "TiRootViewController.h"
 #import "TiSceneRegistry.h"
 #import "TiUtils.h"
@@ -38,6 +39,14 @@
     _sceneUUID = [sceneUUID copy];
   }
   return self;
+}
+
+// The scene registry owns this proxy, so listeners added from JavaScript have to survive even when
+// JavaScript keeps no reference to it. The registry calls forgetSelf when the scene is gone.
+- (void)boundBridge:(id<TiEvaluator>)newBridge withKrollObject:(KrollObject *)newKrollObject
+{
+  [super boundBridge:newBridge withKrollObject:newKrollObject];
+  [newKrollObject protectJsobject];
 }
 
 #pragma mark - Property getters

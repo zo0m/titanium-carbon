@@ -290,6 +290,8 @@
 - (void)becomeCurrent:(id)unused
 {
   ENSURE_UI_THREAD(becomeCurrent, unused);
+  // The current activity must stay alive even when JavaScript keeps no reference to it.
+  [self rememberSelf];
   [_userActivity becomeCurrent];
 }
 
@@ -297,6 +299,7 @@
 {
   ENSURE_UI_THREAD(invalidate, unused);
   [_userActivity invalidate];
+  [self forgetSelf];
 }
 
 #pragma mark Add ContentAttributeSet
@@ -398,6 +401,7 @@
   ENSURE_UI_THREAD(resignCurrent, unused);
 
   [_userActivity resignCurrent];
+  [self forgetSelf];
 }
 
 - (NSNumber *)eligibleForPrediction
